@@ -55,6 +55,15 @@ def test_glossary_result_comes_back_through_mcp(tmp_path):
     assert result.output
 
 
+def test_make_quiz_is_exposed_through_mcp(tmp_path):
+    model = TestModel(call_tools=["glossary_make_quiz"])
+    result = build_mcp_agent(_glossary_only_config(tmp_path)).run_sync("クイズを出して", model=model)
+
+    returns = _parts(result, ToolReturnPart)
+    assert returns and returns[0].tool_name == "glossary_make_quiz"
+    assert str(returns[0].content).strip()
+
+
 def test_describe_servers_tells_command_from_url(tmp_path):
     """コマンドで起動するサーバーと、URL で接続するサーバーを、表示で見分けられる。"""
     path = tmp_path / "mcp_servers.json"

@@ -53,6 +53,15 @@ def test_make_quiz_selects_a_term_from_the_requested_lecture(monkeypatch):
 def test_make_quiz_reports_when_lecture_has_no_terms():
     assert "第99回の用語は用語集にありません" in tools.make_quiz(99)
 
+def test_make_quiz_lists_available_lectures_when_lecture_has_no_terms():
+    result = tools.make_quiz(99)
+
+    assert "確認問題を作れる回" in result
+    assert "第1回" in result
+
+def test_make_quiz_rejects_non_positive_lecture():
+    assert "1以上の整数" in tools.make_quiz(0)
+
 
 def test_save_learning_log_appends_entries(tmp_path, monkeypatch):
     monkeypatch.setattr(tools, "LEARNING_LOG_DIR", tmp_path)
