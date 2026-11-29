@@ -125,3 +125,72 @@
   - raiseでもモデルは呼び直しを行わなかったが、何で失敗しているのかが分からなかったためか
   - raiseでもメッセージを届ける方法があるか
   - 答えも教えてといったら出すか
+
+### 発展
+- 選んだソフトウェア：Claude Code
+- 日付：2026-11-27
+- 参照先： https://code.claude.com/docs/ja/mcp
+- 調べたこと：
+  - 設定場所：
+    - ファイルに書く場合：
+      - project スコープ：プロジェクトのルートの `.mcp.json`（`mcpServers`の下に書いて commit する）
+      - local・user スコープ：`~/.claude.json`
+    - コマンドで登録する場合：`claude mcp add`を使う。範囲を指定しなければ local に書かれる
+      - コマンドで起動するサーバー：`claude mcp add [options] <name> -- <command> [args...]`
+      - URL で接続するサーバー：`claude mcp add --transport http <name> <url>`
+      - 一覧・確認・削除：`claude mcp list`・`claude mcp get <name>`・`claude mcp remove <name>`。Claude Code の中では`/mcp`
+    - コマンドで起動：演習と同じで `command`・`args`・`env`を書く。`type`を書かなければ、コマンドで起動するサーバー（stdio）として読まれる。コマンドで登録するときは、`--`より前が Claude Code のオプション、後ろがサーバーを起動するコマンド（例：`claude mcp add glossary -- uv run python -m app.mcp_server`）
+    - URLで接続：`"type": "http"`と`"url"`を書く。`type`は必須で、`url`があって `type`がないとエラーになり、そのサーバーは読み飛ばされる（`MCP server "<name>" has a "url" but no "type"; add "type": "http" (or "sse" / "ws") to this entry`）。`type`には`http`・`sse`（古い方式）・`ws`が書ける。認証が必要なサーバーには、`headers`を書ける（例：`"Authorization": "Bearer ${API_KEY}"`）
+
+      ```json
+      {
+        "mcpServers": {
+          "aws": {
+            "type": "http",
+            "url": "https://knowledge-mcp.global.api.aws"
+          }
+        }
+      }
+      ```
+    - 有効範囲：
+
+    | 範囲 | 保存先 | 使えるところ |
+    |---|---|---|
+    | local（既定） | `~/.claude.json`（プロジェクトごと） | 自分だけ・そのプロジェクトだけ |
+    | project | プロジェクトのルートの `.mcp.json` | そのプロジェクトを使う全員（commit して共有） |
+    | user | `~/.claude.json` | 自分だけ・すべてのプロジェクト |
+
+    - 同じ名前が複数の範囲にあるときは、local → project → user → プラグインが提供するサーバーの順に優先され、設定は混ぜずに、優先される方を使う
+    - project（`.mcp.json`）のサーバーは、使う前に利用者の承認が要る（承認待ちのときは `⏸ Pending approval`と表示される）
+  - そのほか：
+    - Claude Codeでのツール名は`mcp__<server>__<tool>`
+    - 設定の中で `${VAR}`と書くと、環境変数に置き換えられる。`${VAR:-default}`で、環境変数がないときの既定値も書ける。使える場所は `command`・`args`・`env`・`url`・`headers`。API キーなどを `.mcp.json`に直接書かずに済む
+    - ページの冒頭に「つなぐ前に、サーバーを信頼できるか確かめる。外部の内容を取得するサーバーは、プロンプトインジェクションの危険がある」という趣旨の注意がある  
+    
+  - 演習との比較
+
+  | | 演習（`app/mcp_servers.json`） | Claude Code |
+  |---|---|---|
+  | 設定を書く場所 | `app/mcp_servers.json` の1つだけ（`app/mcp_agent.py` が読むファイルを決めている） | `.mcp.json`・`~/.claude.json`。`claude mcp add` で登録もできる |
+  | 全体の形 | `{"mcpServers": {名前: 設定}}` | 同じ `mcpServers` 形式 |
+  | コマンドで起動 | `command`・`args`（`env` も読む） | 同じ |
+  | URL で接続 | `url` だけ書けばよい（`url` があるかどうかで判断） | `"type": "http"` が必須。`url` だけだとエラー |
+  | 有効になる範囲 | このリポジトリの `app.mcp_agent` だけ | local・project・user の3つから選ぶ |
+  | ツールの名前 | `サーバー名_ツール名`（`glossary_search_glossary`） | `mcp__サーバー名__ツール名`（`mcp__glossary__search_glossary`） |
+  | 使う前の承認 | なし（書けばそのまま起動・接続する） | project の範囲は承認が要る |
+
+  - 形はほぼ同じで、演習の`glossary`と`fetch`の設定は、そのまま Claude Codeの`.mcp.json`に書ける
+  - URLの書き方は違いが大きい。演習の`"aws": {"url": "…"}`をそのままClaude Codeに書くと、`type`がないのでエラーになる。演習のエージェントは `url`の有無で判断し、Claude Codeは `type`で判断している
+  - Claude Codeには「誰が・どのプロジェクトで使うか」の範囲がある。演習は1つのプログラム専用の設定なので、範囲の考えがない
+  - Claude Codeは、共有された設定（`.mcp.json`）のサーバーを、承認するまで動かさない。演習の設定は書けばすぐ起動する
+  - ツール名の付け方は違うが、どちらも「サーバー名を前に付けて、同じ名前のツールを区別する」という考えは同じ
+
+- 気づき・疑問：
+  - typeが必須なのは何故か
+    - urlがあればhttpであると判断できそうなのに、省略を認めていないのはなぜか
+      - 書き間違いを見つけやすくする
+      - 共有する際の可読性を高める
+  - projectスコープの承認は、サーバーの中身が変わった際にも、もう一度求められるのか
+  - 同じサーバーを Claude Codeとエージェントの両方で使うとき、設定ファイルを1つにまとめられるか
+    - サーバーは標準の MCP に従うので、Claude Desktop・Cursorなどほかのクライアントからも、変更なしで使えるはず
+    - ただし、設定ファイルの書き方はクライアント事に少し違う
