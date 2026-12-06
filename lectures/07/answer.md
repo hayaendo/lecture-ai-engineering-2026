@@ -93,9 +93,67 @@
 - どこまで進んだか：基礎 / 実装 / 発展1 / 発展2
 - やったこと：
 - 基礎の記録（動作・公開範囲・構成・月額試算。実装・発展1・発展2 は下の欄に書きます）：
-- AI ツールを使った箇所と、自分で確かめた範囲：
-- 気づき・疑問：
+**動作**
 
+| 時刻（UTC） | 質問 | 入力トークン | 出力トークン | 実行時間 | 備考 |
+|---|---|---|---|---|---|
+| 02:10:16 | 楽天の来年の成績予測 | 22 | 512 | 6561 ms | 初回起動（Init Duration 344 ms） |
+| 02:11:33 | フーリエ解析 | 549 | 512 | 2773 ms | 1 回目の会話が入力に含まれる |
+| 02:11:54 | k近傍法 | 1074 | 512 | 2328 ms | 1・2 回目の会話が入力に含まれる |
+
+- 3回ともmaxtokenで、上限512トークンで回答が途中で切れた
+- ログにはSwitching to the shared Bedrock roleがs出ておらず、自身のアカウントで動作した
+
+**公開範囲**
+
+| 対象 | 誰が使えるか |
+|---|---|
+| 画面（CloudFront の URL） | URL を知っていれば誰でも開ける。ただしチャットするにはログインが必要 |
+| 画面ファイルの S3 バケット | 一般公開なし（public access block）。CloudFront（OAC）経由でだけ読める |
+| チャットの API（`POST /chat`） | Cognito のトークンを持つ、ログイン済みの利用者だけ。ログインせずに `curl` すると API Gateway が `401` を返し、Lambda は呼ばれない |
+| サインアップ | できない（`allow_admin_create_user_only = true`）。`allowed_emails` に書いたアドレスだけが、管理者作成のユーザーとしてログインできる |
+
+- ログインしないとできないこと：質問の送信、回答の取得（Bedrockの利用）
+
+**構成**
+| 役割 | AWS のサービス | リソース（数） |
+|---|---|---|
+| 画面の配信（CDN） | CloudFront | `aws_cloudfront_distribution.website`、`aws_cloudfront_origin_access_control.website`（2） |
+| 画面ファイルの保存 | S3 | `aws_s3_bucket.website`、`aws_s3_bucket_policy.website`、`aws_s3_bucket_public_access_block.website`、`aws_s3_bucket_cors_configuration.website`、`aws_s3_object.index_html`、`aws_s3_object.config_js`、`aws_s3_object.frontend`（`assets/` の CSS と JS の 2 つ）（8） |
+| 利用者の認証 | Cognito | `aws_cognito_user_pool.chatbot`、`aws_cognito_user_pool_client.chatbot`、`aws_cognito_user.allowed[0]`（3） |
+| API の入口 | API Gateway | `aws_api_gateway_rest_api.chatbot`、`aws_api_gateway_resource.chat`、`aws_api_gateway_method.chat_post`、`aws_api_gateway_integration.chat_post`、`aws_api_gateway_authorizer.cognito`（Cognito のトークンを検証）、`aws_api_gateway_deployment.chatbot`、`aws_api_gateway_stage.prod`、CORS 用の `options` の method・integration・method_response・integration_response（各 2）、`aws_api_gateway_gateway_response.cors`（4XX・5XX）（17） |
+| アプリの処理 | Lambda | `aws_lambda_function.chat`、`aws_lambda_permission.api_gateway`（API Gateway からの呼び出しを許可）、`aws_iam_role.chat_lambda`、`aws_iam_role_policy_attachment.chat_lambda_basic`（ログ書き込みの権限）（4） |
+| 回答の生成 | Bedrock | `aws_iam_role_policy.chat_lambda_bedrock`（1）。Bedrock 自体は Terraform で作らず、Lambda にモデルを呼び出す権限を与えるだけ |
+| ログ | CloudWatch Logs | `aws_cloudwatch_log_group.chat_lambda`（1） |
+
+- 合計：2 + 8 + 3 + 17 + 4 + 1 + 1 = 36。リソースの約半分（17）が API Gateway で、1つのAPIでも「入口・メソッド・連携・認証・公開ステージ・CORS」を別々のリソースとして定義
+
+
+**月額計算**
+
+- 前提
+ - 質問数：利用者100人 * 1日10回　* 30日　= 30000回/月
+ - トークン数：ログの3回の平均として、入力550・出力512
+ - モデル：Amazon Nova Lite、入力 $0.06・出力 $0.24（100 万トークンあたり、Standard 従量料金。2026-12-05 に Amazon Bedrock の料金ページで確認）
+- 計算
+  - 入力：30000 * 550 = 16.5M → 16.5 * 0.06 = $0.99
+  - 出力：30000 * 512 = 15.36M → 15.36 * 0.24 = $3.6864
+  - 合計：約 $4.68／月（$4.6764。無料利用枠を引く前）
+
+- AI ツールを使った箇所と、自分で確かめた範囲：
+  - Claudeにログの解析と表の作成を手伝ってもらった
+  - 計算や、トークン数、401、state list、ry頭金ページは自分で確認した
+- 気づき・疑問：
+  - 出力の単価は入力の4倍で、推論費用の約8割が出力
+    - maxTokenを下げればコストは減るが、途中で回答が切れる恐れがある
+  - ログインした人は何回でも質問できる
+    - 利用者を増やすのなら制限を設けるべきか
+  - API1つでリソースが17個ある
+    - 36個のうち、約半分がAPI GAteway
+    - 手作業で画面から設定する場合、抜けが発生してしまう恐れがあるため、コードで管理するべき
+  - 会話を続けると、10往復目の入力は約5000トークン（1 回につき約530ずつ増える）になり、その1回の入力の費用は平均の約9倍になる
+    - 履歴を20件送る作りなので、会話の長さで費用が変わる
+  - Lambda・API Gateway・CloudFront・S3・CloudWatch Logs にも利用量に応じた料金がかかる
 ### 実装 の記録
 
 <!-- 実装まで進んだら書きます。 -->
