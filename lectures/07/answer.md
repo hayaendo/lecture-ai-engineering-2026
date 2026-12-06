@@ -158,10 +158,47 @@
 
 <!-- 実装まで進んだら書きます。 -->
 
-- 変更したところと理由：
-- plan の差分（最後の行と、変わるリソース）：
+- 変更したところと理由：simplechat/lambda/index.pyのinferenceConfigのmaxTokensを512から1024に変更。演習のログで3回ともstopReasonがmax_tokensになり、回答が切れたため
+- plan の差分（最後の行と、変わるリソース）：`Plan: 0 to add, 1 to change, 0 to destroy.`。`aws_lambda_function.chat` だけが update in-place。値が変わるのは `source_code_hash`（コードのzipが変わったため）で、`last_modified` は適用後に決まる値として表示された。ほかの 30 の属性と 4 つのブロックは変わらない
+
+```text
+  # aws_lambda_function.chat will be updated in-place
+  ~ resource "aws_lambda_function" "chat" {
+        id                             = "simplechat-chat"
+      ~ last_modified                  = "2026-12-04T01:47:46.818+0000" -> (known after apply)
+      ~ source_code_hash               = "97za2F2JQ5p2DkQFhVZZKgsRebHPG5rElraaqnXIPoM=" -> "4SHGGW3bfHtKB04mdg/PKizWKRLQiY0dh0X0jgaPJlg="
+        tags                           = {}
+        # (30 unchanged attributes hidden)
+
+        # (4 unchanged blocks hidden)
+    }
+
+Plan: 0 to add, 1 to change, 0 to destroy.
+```
+
+  - plan には maxTokensの値そのものは出ない。コードの中身の変更は、zipのハッシュの変化として見えるので、何を変えたかは `git diff`で確かめる必要がある。
+
 - 変更の前後の結果（同じ質問での違い）：
-- 戻し方と、戻した結果：
+  - k近似法について
+
+  | | 変更前（maxTokens 512） | 変更後（maxTokens 1024） |
+  |---|---|---|
+  | Bedrock に送った maxTokens | 512 | 1024 |
+  | inputTokens | 9 | 9 |
+  | outputTokens | 512 | 879 |
+  | stopReason | max_tokens（途中で切れた） | end_turn（最後まで回答した） |
+  | Duration | 4771.73 ms（Init 328.06 ms） | 6295.39 ms（Init 351.05 ms） |
+
+  - 回答が最後まで返るようになった
+    - 上限1024に対して879で終了したのでこの質問に対しては足りた
+  - 出力が512から879で約1.5倍となり、処理時間が約1.5秒伸びた
+    - Lambdaのタイムアウト30秒には余裕がある
+  - 費用：基礎より、（30000回／月、入力550）で出力を879にすると、出力は 26.37M × $0.24 = $6.33、合計 $7.32／月（変更前 $4.68 の約1.6倍）
+  - つまずき：変更後の1回目では、トークンが512のままだった。ログの送信内容と、Lambdaの LastModifiedが質問の時刻より後だったことから、applyが終わる前に古いコードで処理されていたとわかった。ログに `Init Duration`が出ていたが、新しいコードとは限らなかった。
+- 戻し方と、戻した結果：`git restore simplechat/lambda/index.py` でコードを元に戻し、`terraform plan -out=day7-revert.tfplan` → `terraform apply day7-revert.tfplan`で反映した
+  - plan：`Plan: 0 to add, 1 to change, 0 to destroy.`。`source_code_hash`が `4SHG…`から `97za…`に戻り、最初のデプロイと同じハッシュになった。
+  - apply：`Apply complete! Resources: 0 added, 1 changed, 0 destroyed.`
+  - 同じ plan ファイルでもう一度 apply すると `Saved plan is stale` で止まった
 
 ### 発展1 の記録
 
