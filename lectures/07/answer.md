@@ -204,12 +204,54 @@ Plan: 0 to add, 1 to change, 0 to destroy.
 
 <!-- 発展1 まで進んだら書きます。API キーは書きません。 -->
 
-- 接続先と、使ったモデル：
-- API の仕様（認証・リクエストとレスポンスの形）：
+- 接続先と、使ったモデル：gemini-3.5-flash-lite
+- API の仕様（認証・リクエストとレスポンスの形）：先に Codespaces から `curl` で 1リクエストを通して確かめた。
+
+| 項目 | Bedrock（Nova Lite） | Gemini API |
+|---|---|---|
+| 呼び出し先 | `bedrock_client.invoke_model(modelId=...)` | `POST https://generativelanguage.googleapis.com/v1beta/models/<モデル>:generateContent` |
+| 認証 | Lambda の実行ロール（IAM） | ヘッダー `x-goog-api-key` |
+| 会話の履歴 | `messages`、役割は `user`・`assistant` | `contents`、役割は `user`・`model` |
+| 本文 | `"content": [{"text": ...}]` | `"parts": [{"text": ...}]` |
+| 生成の設定 | `inferenceConfig`（`maxTokens` など） | `generationConfig`（`maxOutputTokens` など） |
+| 回答 | `output.message.content[0].text` | `candidates[0].content.parts[0].text` |
+| 終わり方 | `stopReason`（`end_turn`・`max_tokens`） | `finishReason`（`STOP`・`MAX_TOKENS`） |
+| トークン数 | `usage`（`inputTokens`・`outputTokens`） | `usageMetadata`（`promptTokenCount`・`candidatesTokenCount`） |
+
+  - Geminiの回答には、本文と一緒に `thoughtSignature`（暗号化された推論の署名）が付いていた。アプリは本文だけを取り出し、署名は履歴に入れていない。
+
 - API キーの渡し方：
+  - `aws secretsmanager create-secret --name simplechat/gemini-api-key --secret-string "$GEMINI_API_KEY"` で、Terraformを通さずに保存した
+    - Terraformの変数の場合、stateに平文で残る
+  - Terraform は `data "aws_secretsmanager_secret"` でシークレットを名前から探し、ARNだけを Lambdaの環境変数`GEMINI_SECRET_ARN`に渡す。権限は、このシークレット 1 つだけを対象にした。
+  - Lambdaは実行時にSecrets Managerからキーを読み、グローバル変数に入れて 2 回目以降は読まない。キーはヘッダーで送り、ログには記載しない
+  - planの表示にはシークレットのARN だけが出て、キーの値は出なかった
+
 - 観測した失敗と、その原因・修正の根拠：
-- 動作の結果（Lambda のログなど）：
+  1. `describe-secret`で`ResourceNotFoundException`：シークレットをまだ作っていなかった。`create-secret`で作ってからplan
+  2. 画面で `Request failed with status code 500`：ログでは `Gemini response:` が出たあとに `Error: name 'response' is not defined` が出ていた。Geminiへの接続（キー・権限・モデル名）は成功していて、その後のLambdaのコードで失敗したとわかった。`index.py` を書いたとき、`lambda_handler` の中のBedrock用の行（ペイロードの組み立て、`print("Bedrock response:", ... response_body ...)`、`if` の外に出てしまった `raise Exception(...)`）を消残したままだった。これらを削除し、`assistant_response = call_gemini(messages)`だけにして再デプロイした（planは `0 to add, 1 to change` で `source_code_hash` だけ）
+  - `python -m py_compile`と`terraform validate`は通っていた。書き方の誤りしか見つけられず、存在しない変数を使う誤りは実行するまでわからなかった。
+
+- 動作の結果（Lambda のログなど）：k近似法について
+
+| | Bedrock（Nova Lite、maxTokens 512） | Gemini（gemini-3.5-flash-lite、maxOutputTokens 512） |
+|---|---|---|
+| 入力トークン | 9 | 14 |
+| 出力トークン | 512 | 508 |
+| 終わり方 | `max_tokens`（途中で切れた） | `MAX_TOKENS`（途中で切れた） |
+| Duration | 4771.73 ms（Init 328.06 ms） | 4806.99 ms（Init 351.94 ms） |
+| Max Memory Used | 90 MB | 92 MB |
+
+- 処理時間はほぼ同じで、回答が途中で切れた
+- Geminiの回答に「類は友を引く」という誤った慣用句があった
+- 疑問：上限 512 に対して出力が 508 で止まった。残りの 4 トークンは何に使われたのか。
+
 - 元に戻した結果（発展2 に進む場合。plan の最後の行と、ログの `Using model:`）：
+  - `git restore simplechat/lambda/index.py simplechat/terraform/lambda.tf`でコードを戻し`terraform.tfvars`の`model_id`を`"us.amazon.nova-lite-v1:0"`に戻した（Gitに入っていないため）。
+  - plan：`Plan: 0 to add, 1 to change, 1 to destroy.`。削除は `aws_iam_role_policy.chat_lambda_gemini_secret`（`is not in configuration`）、更新は Lambdaの `source_code_hash`（最初のデプロイと同じ`97za…`に戻る）と環境変数（`GEMINI_SECRET_ARN` を削除、`MODEL_ID` をNova）
+  - apply：`Apply complete! Resources: 0 added, 1 changed, 1 destroyed.`。追加したときとは逆に、先に Lambda を更新してから権限を削除した
+  - 画面で質問したときのログ：`Using model: us.amazon.nova-lite-v1:0` で、`Gemini` や `Error`の行は出ず、回答が返った
+  - シークレット`simplechat/gemini-api-key`はTerraformの管理外なので残っている。片付けのときに `aws secretsmanager delete-secret` で削除
 
 ### 発展2 の記録
 
