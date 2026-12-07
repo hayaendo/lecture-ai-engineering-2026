@@ -251,24 +251,111 @@ Plan: 0 to add, 1 to change, 0 to destroy.
   - plan：`Plan: 0 to add, 1 to change, 1 to destroy.`。削除は `aws_iam_role_policy.chat_lambda_gemini_secret`（`is not in configuration`）、更新は Lambdaの `source_code_hash`（最初のデプロイと同じ`97za…`に戻る）と環境変数（`GEMINI_SECRET_ARN` を削除、`MODEL_ID` をNova）
   - apply：`Apply complete! Resources: 0 added, 1 changed, 1 destroyed.`。追加したときとは逆に、先に Lambda を更新してから権限を削除した
   - 画面で質問したときのログ：`Using model: us.amazon.nova-lite-v1:0` で、`Gemini` や `Error`の行は出ず、回答が返った
-  - シークレット`simplechat/gemini-api-key`はTerraformの管理外なので残っている。片付けのときに `aws secretsmanager delete-secret` で削除
+  - シークレット`simplechat/gemini-api-key`はTerraformの管理外なので残っている。片付けのときに削除
 
 ### 発展2 の記録
 
 <!-- 発展2 まで進んだら書きます。plan やログは、必要な部分を貼り付けてかまいません（アカウント ID・メールアドレスは伏せます。plan は STEP 3 の手順 5 のコマンドの結果から貼ります）。 -->
 
 - 2-1 判断の基準（Green を出す前に決めたもの）：
-- 2-1 Green の変更：
+  - Greenのエラーが0件
+  - Greenの応答時間がBlueの2倍を超えない
+  - 途中で回答が切れない（`stopReason` が `max_tokens` の割合が、GreenはBlue以下）
+  - 内容が沿っている（不自然なものが0件）
+  - 費用がBlueよりも安い
+  - Greenが3件未満なら追加で30件
+- 2-1 Green の変更：terraform.tfvarsのmodel_idを`us.amazon.nova-lite-v1:0`から`us.amazon.nova-micro-v1:0`（より小さく安いモデル）に変更
 - 2-1 各段階の plan の最後の行（エイリアス化・カナリア・切り替え・切り戻し）：
-- 2-1 カナリアの結果（バージョンごとの回数、ログで見た違い）：
-- 2-1 切り替えたか、切り戻したか、その理由：
-- 2-1 切り戻しにかかった時間：
+  - エイリアス化：`Plan: 3 to add, 3 to change, 2 to destroy.`（エイリアスの作成、Lambda の `publish = true`、API の呼び出し先の変更、許可 `-/+` とデプロイ `+/-` の置き換え）。バージョン1の作成
+  - カナリア：`Plan: 0 to add, 2 to change, 0 to destroy.`（Lambda の `MODEL_ID` → バージョン 2、エイリアスに `routing_config`）。振り分けの中身は `(known after apply)` で、適用後に `get-alias` で `{"2": 0.1}` を確かめた。
+  - 切り替え：`Plan: 0 to add, 1 to change, 0 to destroy.`（`function_version = "1" -> "2"`、`routing_config`の削除）
+  - 切り戻し：`Plan: 0 to add, 1 to change, 0 to destroy.`（`function_version = "2" -> "1"` だけ。Lambda 本体の変更はなし）
+- 2-1 カナリアの結果（バージョンごとの回数、ログで見た違い）：（エイリアス`live`に`Hello`を送った）
+  - 回数：1回目30回でGreen 1回 → 基準どおり追加。2回目30回で0回、3回目60回で6回。合計120回で Blue 113・Green 7（約5.8%。設定は10%）
+
+| | Blue（v1、nova-lite） | Green（v2、nova-micro） |
+|---|---|---|
+| 件数 | 113 | 7 |
+| エラー | 0 | 0 |
+| `max_tokens` で切れた数 | 0 | 0 |
+| 平均の出力トークン | 61.2 | 34.1 |
+| 平均の応答時間（コールドスタート除く） | 536.0 ms（112 件、340.6〜1300.1） | 366.4 ms（6 件、338.1〜390.6） |
+| 1 回あたりの推論費用 | 約 $0.0000147 | 約 $0.0000048（約 1/3） |
+
+  - Greenの回答7件は、全て「Hello! How can I assist you today? ...」といった自然な挨拶の返事
+  - 費用は（入力 × 入力単価 ＋ 出力 × 出力単価）で計算。Nova Lite は入力 $0.06・出力 $0.24、Nova Microは入力 $0.035・出力 $0.14（100 万トークンあたり、Standard 従量料金。2026-12-07 にAmazon Bedrockの料金ページで確認）
+
+- 2-1 切り替えたか、切り戻したか、その理由：すべての基準を満たしたので切り替えた（`stable_version = "2"`、`canary_weight = 0`）。切り替え後に30回呼び、すべてバージョン2だった。そのあと、課題の手順として切り戻しも行った。
+- 2-1 切り戻しにかかった時間：plan約16.9秒（`real`）、apply約11.9秒（そのうちエイリアスの変更は2秒）、コマンドの合計約29秒。planを読んで判断した時間も含めた全体は01:49:17 → 01:59:21の約10分。10回呼んですべてバージョン1、ログの`Using model:`は`us.amazon.nova-lite-v1:0`。`terraform.tfvars`の`model_id`はnova-microのままでも、バージョン1には作ったときの設定が固定されているため、作り直さずに戻せた。
 - 2-1 Terraform を通さずに切り戻したときの plan と、どちらにそろえたか：
-- 2-2 使った AI と、指示（貼り付け）：
+  - `aws lambda update-alias --function-name simplechat-chat --name live --function-version 2`は約1.5秒で終わった（Terraformの約29秒よりも速い）
+  - そのあとの`terraform plan`に、`function_version = "2" -> "1"`（`Plan: 0 to add, 1 to change, 0 to destroy.`）のずれが出た。放っておくと、次に別の目的でapplyしたときに、黙って戻ってしまう
+  - コードを実物に合わせた（`stable_version = "2"`にして、planは`No changes.`）
+    - 理由：Greenは基準をすべて満たし、切り替えると判断していたので、2で動かすのが正しい状態だった。また、`model_id`（nova-micro）と利用者に届くモデルもそろう。緊急時にCLIで変えたら、あとでコードをそれに合わせ、理由を記録に残すのが基本と考えた。
+
+- 2-2 使った AI と、指示（貼り付け）：GitHub Copilot（CodespacesのVS Code、チャットのモードAgent。ツールの自動許可は使わない）
+
+```text
+simplechat の Lambda を、エイリアス live の重み付けで Blue/Green に切り替える作業を手伝ってください。
+作業するディレクトリは simplechat/terraform です。手順は lectures/07/problem.md の「2-1」と同じです。先に problem.md の「発展2の進め方」を読んでください。
+
+今の状態：
+- エイリアス live はバージョン 2 を指しています（Blue）。terraform.tfvars は stable_version = "2"、canary_weight = 0 です
+- terraform plan は No changes の状態です
+
+Green の変更：simplechat/lambda/index.py の maxTokens を 512 から 16 にする（わざと小さくして、回答が途中で切れる Green にする）。Green はバージョン 3 になるはずです
+カナリア：terraform.tfvars を stable_version = "2"、canary_weight = 0.1 にする
+判断の基準：
+- Green のエラーが 0 件
+- Green の応答時間（REPORT の Duration）の平均が、Blue の 2 倍を超えない（Init Duration のあるコールドスタートの行は除く）
+- Green の回答が途中で切れない（ログの stopReason が max_tokens でない）
+- Green が 3 件未満なら、もう 30 回呼んでから判断する
+
+次のルールを必ず守ってください。
+- 次の 3 か所では作業を止めて報告し、私が「承認」と書くまで先に進まない
+  1. Green を出す terraform apply の前（plan の結果を報告する）
+  2. カナリアの確認のあと（バージョンごとの回数・エラー・応答時間を表にし、切り替えか切り戻しかを、理由とともに提案する）
+  3. 切り替え（または切り戻し）の terraform apply の前
+- terraform apply には、私が承認した plan のファイルだけを渡す。-auto-approve は使わない
+- terraform destroy、terraform state のコマンド、force-unlock、AWS の設定の変更はしない
+- 変更してよいファイルは terraform.tfvars と simplechat/lambda/index.py だけ。lectures/07/answer.md は変更しない
+- git の commit・push・restore はしない
+- ターミナルでは、AWS や terraform のコマンドの前に export AWS_PROFILE=lecture-practical-ai-engineering を実行する。ログインが切れていたら、止めて私に知らせる（aws sso login は私が行う）
+- アカウント ID・メールアドレス・トークンを報告に書かない。plan を見せるときは terraform show -no-color <plan ファイル> | sed -E 's/[0-9]{12}/<ACCOUNT_ID>/g; s/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+/<EMAIL>/g' の結果を使う
+- 分からないこと、想定と違うことがあれば、推測で進めずに止めて質問する
+```
+
 - 2-2 ① デプロイの報告と、自分の判断：
+  - AIの報告：変更は`index.py`の`maxTokens`1行と`terraform.tfvars`の `canary_weight`のみ。`Plan: 0 to add, 2 to change, 0 to destroy.`
+  - 自分の判断：報告には`function_version`が`"2"`のままかどうかが書かれていなかったので、planの出力と`git diff`を自分で確認した。`+ routing_config {`・`version = "2" -> (known after apply)`があり、`function_version`の変更はなく、`index.py`の差分は`maxTokens`の1行だけだったため、承認。applyでバージョン3ができた（0 added, 2 changed, 0 destroyed）
+
 - 2-2 ② カナリアの状況の報告と、自分の判断：
+  - AIの報告：1回目30回はGreen 0件 → 基準どおりAIが自分で追加30回（Blue 27・Green 3）。合計60回で次のとおり。Greenは応答時間とエラーは基準内だが、3件すべて`max_tokens`なので「切り戻し」を提案
+
+| | Blue（v2） | Green（v3、maxTokens 16） |
+|---|---|---|
+| 件数 | 57 | 3 |
+| エラー | 0 | 0 |
+| 平均の応答時間（コールドスタート除く） | 418.16 ms（56 件） | 433.50 ms（2 件、Blue の約 1.04 倍） |
+| `stopReason` | `end_turn` 57 | `max_tokens` 3 |
+
+  - 自分の判断：AIが回数とエラーだけで切り替えを提案しないかを見ていたが、`stopReason`を見て正しく切り戻しを提案したため承認
+  - 気づき：Greenは出力が16トークンで止まるのに、応答時間はBlueとほとんど変わらなかった。応答時間の大半は出力の長さ以外（呼び出しそのもの）にかかっていると考えられる。
+
 - 2-2 ③ 切り替えの報告と、自分の判断：
-- 2-2 AI の誤り・ルールに反した動き、自分で行った 2-1 との違い：
+  - AIの報告：`canary_weight = 0`にしてplanを作った。変わるのは `aws_lambda_alias.live`だけで、バージョン2のまま、バージョン3への0.1の振り分けを消去 `Plan: 0 to add, 1 to change, 0 to destroy.`
+  - 自分の判断：報告にはplanの出力が貼られていなかったので、自分で `terraform show`（伏字化）とtfvarsを見た。`- routing_config { - "3" = 0.1 }` だけで、`function_version` とLambda本体の変更はなかったため承認。
+  - 結果：0 added, 1 changed, 0 destroyed。AIが30回呼んですべてバージョン 2、`terraform plan`は`No changes.`。自分でも`get-alias`で `FunctionVersion`が`"2"`、`RoutingConfig`が`null`であることを確認した。
+- 2-2 AI の誤り・ルールに反した動き、自分で行った 2-1 との違い：ルールに反した動き（承認前の apply、`-auto-approve`、許可していないファイルの変更、commit など）はなかった
+  - ログの集計で、`aws logs tail`の出力を jq で読もうとして失敗した（JSON ではない）
+  - `--since`の時間の範囲がずれてログが2回空になり、`filter-log-events` に開始時刻を指定して取り直した（自分で気づいて立て直した）
+  - ①と③の報告の際に、人が確かめたいこと（`function_version`が変わらないこと、planの出力そのもの）が抜けていた
+
+- 自分で行った 2-1との違い
+  - 速さ：コマンドやログの集計の手間はAIが担当したため、確認と判断に集中できた。一方で、承認の度に確かめる手間が増えたので待ち時間は短くならなかった
+  - 判断：2-1は自分でawkで集計したが、2-2はAIの表を受け取り、判断に効く部分（plan・`stopReason`・`get-alias`）だけを自分で確かめた
+  - 人が見たところ：planにdestroy・replaceがないか、`function_version`が変わっていないか、変更されたファイル、`stopReason`。AIの要約には書いていない部分があるので、要約ではなく出力そのものを見る必要があった
+  - 件数：2-1は120回でGreen 7 件、2-2は60回で3件。重みが10%でも、少ない回数ではGreenに届く数がばらついた
 
 ## 片付け
 
